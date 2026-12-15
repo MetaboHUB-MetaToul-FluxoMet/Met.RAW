@@ -16,9 +16,9 @@
 # Used as: * * * * * root /usr/local/sbin/autoinstall-workflow-runs.sh >> /var/log/autoinstall-workflow-runs.log 2>&1
 # See /etc/crontab
 
-LOCAL_RUNS_DIR="/home/heuillet/documents/exploris120_raws/"
+LOCAL_RUNS_DIR="/path/to/workflow-runs/"
 WORKFLOW="bioreactor-workflow"
-USER="heuillet"
+USER="host"
 
 function install_workflows {
     RUNS_DIR=${1%/}
@@ -35,9 +35,6 @@ function install_workflows {
         fi
     done
 }
-
-# For testing
-# LOCAL_RUNS_DIR="/home/fontain/documents/exploris120_raws/workflow-runs/"
 
 install_workflows ${LOCAL_RUNS_DIR} ${WORKFLOW}
 
