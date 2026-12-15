@@ -20,7 +20,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 47 6    * * 7   root    test -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.weekly; }
 52 6    1 * *   root    test -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.monthly; }
 #
-MAILTO=fontain@insa-toulouse.fr
+MAILTO=xxx@domain.com
 
-* * * * * root flock -n /tmp/heuilletexploris120rsync.lck -c "rsync -aivz --chown=heuillet -e 'ssh' exploris120:/d/Xcalibur/data/workflow-runs/ /home/heuillet/documents/exploris120_raws/" >> /var/log/exploris120-rsync.log 2>&1
-* * * * * root flock -n /tmp/heuilletautoinstallwf.lck -c "/usr/local/sbin/autoinstall-workflow-runs.sh" >> /var/log/autoinstall-workflow-runs.log 2>&1
+* * * * * root flock -n /tmp/hostexploris120rsync.lck -c "rsync -aivz --chown=host -e 'ssh' exploris120:/path/source/ /path/destination/" >> /var/log/exploris120-rsync.log 2>&1
+* * * * * root flock -n /tmp/hostautoinstallwf.lck -c "/usr/local/sbin/autoinstall-workflow-runs.sh" >> /var/log/autoinstall-workflow-runs.log 2>&1

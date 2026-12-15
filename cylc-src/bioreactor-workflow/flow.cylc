@@ -12,7 +12,8 @@
 
 [scheduling]
     cycling mode = integer
-    initial cycle point = 0
+    initial cycle point = 1
+    runahead limit = P9
     [[xtriggers]]
 {% if cfg__input_strategy == 'internal' %}
         catch_raw = catch_raw_internal('%(point)s', '%(workflow_run_dir)s')
@@ -20,21 +21,22 @@
         catch_raw = catch_raw_local('%(point)s', '%(workflow_run_dir)s', {{ cfg__local_runs_dir }})
 {% endif %}
     [[graph]]
-        R1/^ = validate_cfg => validate_compounds_db & validate_met_model => is_setup
-        R1/+P1 = convert_raw => get_instrument => extract_features
-        +P1/P1 = """
-            is_setup[^] => _catch_raw
-            @catch_raw => _catch_raw => convert_raw => get_timestamp => extract_features => annotate => quantify
+        # R1/^ = validate_cfg => validate_met_model => is_setup
+        # R1/+P1 = convert_raw => extract_features
+        P1= """
+            # is_setup[^] => _catch_raw
+            @catch_raw => _catch_raw => convert_raw => get_timestamp => extract_features => annotate => concatenate_files 
+            
         """
-        R1/+P3 = quantify => compute_fluxes
-        +P4/P1 = quantify & compute_fluxes[-P1] => compute_fluxes
-{% if cfg__toggle_influxdb %}
-        R1/^ = validate_cfg => create_bucket => is_setup
-        +P1/P1 = """
-            annotate => upload_features
-            quantify => upload_concentrations
-        """
-{% endif %}
+        # R1/+P3 = quantify => compute_fluxes
+        # +P4/P1 = quantify & compute_fluxes[-P1] => compute_fluxes
+# {if cfg__toggle_influxdb %}
+#         R1/^ = validate_cfg => create_bucket => is_setup
+#         +P1/P1 = """
+#             annotate => upload_features
+#             quantify => upload_concentrations
+#         """
+# {endif %}
     [[queues]]
         [[[default]]]
             limit = 10
@@ -62,6 +64,8 @@
             # Runtime dir names in ROSE_DATAC
             MAIN_RESULTS_DIR = ${ROSE_DATAC}/dataflow
             QC_RESULTS_DIR = ${ROSE_DATAC}/qc
+            # RESULTS = ${CYLC_WORKFLOW_RUN_DIR}/results
+
 
     [[validate_cfg]]
         script = rose macro --validate --verbose
@@ -72,15 +76,15 @@
             """
             categories = other
 
-    [[validate_compounds_db]]
-    inherit = None, CONDA_DATAMUNGING
-        script = frictionless validate --trusted ${META_DIR}/compounds_db.resource.json
-        [[[meta]]]
-            title = Validate Compounds Database
-            description = """
-                Validates the user-defined molecular database that is used for annotation.
-            """
-            categories = other
+    # [[validate_compounds_db]]
+    # inherit = None, CONDA_DATAMUNGING
+    #     script = frictionless validate --trusted ${META_DIR}/compounds_db.resource.json
+    #     [[[meta]]]
+    #         title = Validate Compounds Database
+    #         description = """
+    #             Validates the user-defined molecular database that is used for annotation.
+    #         """
+    #         categories = other
 
     [[validate_met_model]]
         script = echo "Verifying metabolic model! (TODO)"
@@ -95,6 +99,7 @@
         script = echo "The workflow has been set up, ready to run!"
 
     [[_catch_raw]]
+        execution retry delays = PT1M, PT1M
         script = """
             cylc broadcast "${CYLC_WORKFLOW_ID}" \
                 -p "${CYLC_TASK_CYCLE_POINT}" \
@@ -113,12 +118,13 @@
             categories = other
 
     [[convert_raw]]
+        execution retry delays = PT1M, PT1M
         inherit = None, CONDA_TRFP
         script = """
             thermorawfileparser \
                 --format=${format} \
                 --input=${input} \
-                --output=${output} \
+                --output_directory=${output} \
                 --metadata=${metadata}
         """
         [[[environment]]]
@@ -134,27 +140,26 @@
             """
             categories = bioinformatics
 
-    [[trim_spectra]]
-        inherit = None, CONDA_OPENMS
-        script = """
-            trimms ${mzml} ${n_start} ${n_end}
-        """
-        [[[environment]]]
-            mzml = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.mzML
-            n_start = {{ cfg__trim_values[0] }}
-            n_end = {{ cfg__trim_values[1] }}
-        [[[meta]]]
-            title = Trim Spectra
-            description = """
-                Remove the first `n_start` and last `n_end` scans from the mzML file. This is useful
-                if the shape of the flowgram is not stable at the beginning or end of the run.
-            """
-            categories = bioinformatics
-
+    # [[trim_spectra]]
+    #     inherit = None, CONDA_OPENMS
+    #     script = """
+    #         trimms ${mzml} ${n_start} ${n_end}
+    #     """
+    #     [[[environment]]]
+    #         mzml = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.mzML
+    #     [[[meta]]]
+    #         title = Trim Spectra
+    #         description = """
+    #             Remove the first `n_start` and last `n_end` scans from the mzML file. This is useful
+    #             if the shape of the flowgram is not stable at the beginning or end of the run.
+    #         """
+    #         categories = bioinformatics
+    
     [[get_timestamp]]
         # Regex could be replaced by pyOpenMS.
+        execution retry delays = PT1M, PT1M
         script = """
-            RUN_TIMESTAMP=$(grep '<run' ${mzml} | sed 's/.*startTimeStamp="\([^"]*\)".*/\1/')
+            RUN_TIMESTAMP=$(grep '<run' "${mzml}" | sed 's/.*startTimeStamp="\([^"]*\)".*/\1/' | cut -d'.' -f1 | sed 's/T/ /')
 
             cylc broadcast "${CYLC_WORKFLOW_ID}" \
                 -p "${CYLC_TASK_CYCLE_POINT}" \
@@ -166,20 +171,21 @@
             title = Get Run Timestamp
             description = "Extracts the spectrometer run timestamp (start) from the mzML file."
 
-    [[get_instrument]]
-        inherit = None, CONDA_OPENMS
-        script = get-instrument >> ${ROSE_DATA}/instrument_name.txt
-        [[[environment]]]
-            mzml = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.mzML
-        [[[meta]]]
-            title = Get Instrument Name
-            description = "Extracts the instrument name from the mzML file."
+        # [[get_instrument]]
+    #     inherit = None, CONDA_OPENMS
+    #     script = get-instrument >> ${ROSE_DATA}/instrument_name.txt
+    #     [[[environment]]]
+    #         mzml = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.mzML
+    #     [[[meta]]]
+    #         title = Get Instrument Name
+    #         description = "Extracts the instrument name from the mzML file."
 
     [[FORMAT_TABLE]]
+        execution retry delays = PT1M, PT1M
         post-script = """
             cat ${table} | \
-                sed "1s|^|datetime;cycle;instrument_id;|" | \
-                sed "2,$ s|^|$timestamp;$cycle;$instrument_name;|" > \
+                sed "1s|^|Datetime\tcycle\t|" | \
+                sed "2,$ s|^|$timestamp\t$cycle\t|" > \
                 ${results_dir}/${table}
         """
         [[[environment]]]
@@ -187,7 +193,7 @@
             results_dir = ${MAIN_RESULTS_DIR}
             timestamp = ${RUN_TIMESTAMP}
             cycle = ${CYLC_TASK_CYCLE_POINT}
-            instrument_name = $(cat ${ROSE_DATA}/instrument_name.txt)
+            # instrument_name = $(cat ${ROSE_DATA}/instrument_name.txt)
         [[[meta]]]
             title = FORMAT TABLE (family task)
             description = """
@@ -196,86 +202,106 @@
             """
             categories = family task
 
-    # [[extract_features]]
-    #     inherit = None, CONDA_BINNER, FORMAT_TABLE
-    #     script = """
-    #         binner-cli \
-    #             --file ${mzml} \
-    #             --threshold ${threshold} \
-    #             $( [[ -n "${window}" ]] && printf %s "--window ${window}" )
-    #         mv *.png ${qc_dir}
-    #     """
-    #     [[[environment]]]
-    #         threshold = 
-    #         window = 
-    #         mzml = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.trimmed.mzML
-    #         qc_dir = ${QC_RESULTS_DIR}
-    #         table = ${RAWFILE_STEM}.features.csv
-    #     [[[meta]]]
-    #         title = Extract Features
-    #         description = """
-    #             Generates a feature table from the mzML file with the `binneR` R library, which uses
-    #             spectral binning.
-    #         """
-    #         categories = bioinformatics
     [[extract_features]]
-        inherit = None, CONDA_PROFIA
+        execution retry delays = PT1M, PT1M
+        inherit = None, CONDA_SPECTRA, FORMAT_TABLE
         script = """
-            Rscript -e "proFIA::proFIAset( \
-                path = '${mzml}',\
-                ppm = '${ppm}',\
-                dmz = '${dmz}',\
-                parallel = FALSE,\
-                noiseEstimation = TRUE,\
-                graphical = TRUE)"
+            mkdir -p ${input_dir}
+            cp ${mzml} ${input_dir}
+
+            extract_features
         """
         [[[environment]]]
-            mzml = ${MAIN_RESULTS_DIR}
-            ppm = {{ cfg__ppm_tol }}
-            dmz = {{ cfg__dmz_tol }}
+            mzml = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.mzML
+            # qc_dir = ${QC_RESULTS_DIR}
+            # arguments passed to the script 
+            input_dir = ${CYLC_TASK_WORK_DIR}/mzml_tmp
+            # ppm = {{ cfg__ppm_tol }}
+            out_tsv = ${RAWFILE_STEM}.features.tsv
+            table = ${RAWFILE_STEM}.features.tsv
         [[[meta]]]
             title = Extract Features
             description = """
-                Generates a feature table from the mzML file with ProFIA.
+                Extracts features from the mzML file.
             """
             categories = bioinformatics
 
     [[annotate]]
-        inherit = None, CONDA_DATAMUNGING, FORMAT_TABLE
+        execution retry delays = PT1M, PT1M
+        inherit = None, CONDA_BANKINHOUSE, FORMAT_TABLE
         script = """
+            perl ${CYLC_WORKFLOW_RUN_DIR}/bin/bank_inhouse/bank_inhouse.pl \
+                --input ${query_path} \
+                --bank_in ${db_path} \
+                --bank_name ${db_name} \
+                --nbheader 1 \
+                --colmass 3 \
+                --mz_delta ppm \
+                --mass_delta ${ppm_tol} \
+                --mzdb ${mzdb_col} \
+                --outputXls ${table} \  
+                --outputTab ${tabulated_format_table}
+
             mzmatch \
-                --db ${db_path} \
-                --query ${query_path} \
-                --ppm ${ppm_tol}
-            mv ${annotated_features} ${results_dir}
+                --bih_file ${table} \
+                --extracted_features_file ${query_path} \
+                --ppm ${ppm_tol} \
+                --met_name_col "${met_name_column_idx}"
+
+            mv ${annotated_features} ${MAIN_RESULTS_DIR}
         """
         [[[environment]]]
-            db_path = ${USER_CONFIG_DIR}/compounds_db.csv
-            query_path = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.features.csv
+            db_path = {{ cfg__database_path }}
+            query_path = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.features.tsv
             ppm_tol = {{ cfg__ppm_tol }}
-            results_dir = ${MAIN_RESULTS_DIR}
-            annotated_features = ${RAWFILE_STEM}.features.annotated.csv
-            table = ${RAWFILE_STEM}.matches.csv
+            met_name_column_idx = {{ cfg__metabolite_name_column_index }}
+            db_name = {{ cfg__database_name }}
+
+            mzdb_col = {{ cfg__mz_column_index }}
+            tabulated_format_table = ${RAWFILE_STEM}.annotated.tabular
+            table = ${RAWFILE_STEM}.annotated.tsv
+
+            annotated_features = ${RAWFILE_STEM}.matches.tsv
+            
         [[[meta]]]
             title = Annotate Features
             description = """
-                Annotates features using a user-defined molecular database. The main parameter is
-                the mass tolerance in ppm.
+                Annotates features using bank_inhouse and a user-defined molecular database.
             """
             categories = bioinformatics
 
-    [[quantify]]
-        inherit = None, CONDA_DATAMUNGING
-        script = cp ${input} ${output}
+    [[concatenate_files]]
+        inherit = None, CONDA_BANKINHOUSE
+        execution retry delays = PT1M, PT1M
+        script = """
+            concatenate \
+                --input ${input} \
+                --output ${output} 
+        """
+            
         [[[environment]]]
-            input = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.matches.csv
-            output = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.concentrations.csv
+            input = ${CYLC_WORKFLOW_RUN_DIR}/share/cycle
+            output = ${ROSE_DATA}/all_features.tsv
+            
         [[[meta]]]
-            title = Quantify Metabolites
+            title = Concatenate Annotated Features
             description = """
-                Relative and absolute quantification of metabolites. [TODO]
+                Concatenates the annotated features table into a single TSV file.
             """
             categories = bioinformatics
+    
+    # [[quantify]]
+    #     inherit = None, CONDA_DATAMUNGING
+    #     script = cp ${input} ${output}
+    #     [[[environment]]]
+    #         input = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.matches.csv
+    #         output = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.concentrations.csv
+    #     [[[meta]]]
+    #         title = Quantify Metabolites
+    #         description = """
+    #             Relative and absolute quantification of metabolites. [TODO]
+    #         """
+    #         categories = bioinformatics
 
     [[compute_fluxes]]
         script = echo "compute_fluxes TODO"
@@ -289,68 +315,68 @@
     ###############################################################################
     # InfluxDB tasks
 
-    [[INFLUXDB]]
-        inherit = None, CONDA_INFLUX
-        [[[environment]]]
-            BUCKET_NAME = ${CYLC_WORKFLOW_ID}
-            # Canonical environment variables recognized by the InfluxDB Python library.
-            INFLUXDB_V2_URL = {{ cfg__influxdb_url }}
-            INFLUXDB_V2_ORG = {{ cfg__influxdb_org }}
-            INFLUXDB_V2_TOKEN = {{ cfg__influxdb_auth_token }}
-        [[[meta]]]
-            title = INFLUXDB (family task)
-            description = """
-                Family task to inherit InfluxDB client configuration and workflow-specific bucket,
-                in the form of environment variables.
-            """
-            categories = family task, influxdb
+    # [[INFLUXDB]]
+    #     inherit = None, CONDA_INFLUX
+    #     [[[environment]]]
+    #         BUCKET_NAME = ${CYLC_WORKFLOW_ID}
+    #         # Canonical environment variables recognized by the InfluxDB Python library.
+    #         INFLUXDB_V2_URL = {cfg__influxdb_url }}
+    #         INFLUXDB_V2_ORG = {cfg__influxdb_org }}
+    #         INFLUXDB_V2_TOKEN = {cfg__influxdb_auth_token }}
+    #     [[[meta]]]
+    #         title = INFLUXDB (family task)
+    #         description = """
+    #             Family task to inherit InfluxDB client configuration and workflow-specific bucket,
+    #             in the form of environment variables.
+    #         """
+    #         categories = family task, influxdb
 
-    [[create_bucket]]
-        inherit = INFLUXDB
-        script = influxdb-bucket
-        [[[environment]]]
-            reuse_bucket = {{ cfg__influxdb_reuse_bucket }}
-        [[[meta]]]
-            title = Create InfluxDB Bucket
-            description = """
-                Creates a bucket in InfluxDB dedicated to the current workflow run.
-            """
-            categories = influxdb
+    # [[create_bucket]]
+    #     inherit = INFLUXDB
+    #     script = influxdb-bucket
+    #     [[[environment]]]
+    #         reuse_bucket = {cfg__influxdb_reuse_bucket }}
+    #     [[[meta]]]
+    #         title = Create InfluxDB Bucket
+    #         description = """
+    #             Creates a bucket in InfluxDB dedicated to the current workflow run.
+    #         """
+    #         categories = influxdb
 
-    [[UPLOAD_TABLE]]
-        inherit = INFLUXDB
-        script = influxdb-upload
-        [[[environment]]]
-            SCHEMAS_JSON = ${META_DIR}/result_tables.json
-            table = _ # Defined in child tasks
-            schema = _ # Defined in child tasks
-        [[[meta]]]
-            title = UPLOAD TABLE (family task)
-            description = """
-                Family task. Upload a CSV table to InfluxDB.
-            """
-            categories = family task, influxdb
+    # [[UPLOAD_TABLE]]
+    #     inherit = INFLUXDB
+    #     script = influxdb-upload
+    #     [[[environment]]]
+    #         SCHEMAS_JSON = ${META_DIR}/result_tables.json
+    #         table = _ # Defined in child tasks
+    #         schema = _ # Defined in child tasks
+    #     [[[meta]]]
+    #         title = UPLOAD TABLE (family task)
+    #         description = """
+    #             Family task. Upload a CSV table to InfluxDB.
+    #         """
+    #         categories = family task, influxdb
 
-    [[upload_features]]
-        inherit = UPLOAD_TABLE
-        [[[environment]]]
-            table = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.features.annotated.csv
-            schema = features
-        [[[meta]]]
-            title = Upload Features Table
-            description = """
-                Uploads the features table to InfluxDB.
-            """
-            categories = influxdb
+    # [[upload_features]]
+    #     inherit = UPLOAD_TABLE
+    #     [[[environment]]]
+    #         table = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.features.annotated.csv
+    #         schema = features
+    #     [[[meta]]]
+    #         title = Upload Features Table
+    #         description = """
+    #             Uploads the features table to InfluxDB.
+    #         """
+    #         categories = influxdb
 
-    [[upload_concentrations]]
-        inherit = UPLOAD_TABLE
-        [[[environment]]]
-            table = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.concentrations.csv
-            schema = concentrations
-        [[[meta]]]
-            title = Upload Concentrations Table
-            description = """
-                Uploads the concentrations table to InfluxDB.
-            """
-            categories = influxdb
+    # [[upload_concentrations]]
+    #     inherit = UPLOAD_TABLE
+    #     [[[environment]]]
+    #         table = ${MAIN_RESULTS_DIR}/${RAWFILE_STEM}.concentrations.csv
+    #         schema = concentrations
+    #     [[[meta]]]
+    #         title = Upload Concentrations Table
+    #         description = """
+    #             Uploads the concentrations table to InfluxDB.
+    #         """
+    #         categories = influxdb
